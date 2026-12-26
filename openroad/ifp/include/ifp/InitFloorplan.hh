@@ -154,6 +154,10 @@ class InitFloorplan
                 odb::dbSite* site,
                 odb::dbOrientType& orientation) const;
   void makeTracks(const char* tracks_file, odb::Rect& die_area);
+  bool makeRowPatternedTracks(odb::dbTechLayer* layer,
+                              int x_offset,
+                              int x_pitch,
+                              int y_pitch);
   void autoPlacePins(odb::dbTechLayer* pin_layer, odb::Rect& core);
   int snapToMfgGrid(int coord) const;
   void updateVoltageDomain(int core_lx,

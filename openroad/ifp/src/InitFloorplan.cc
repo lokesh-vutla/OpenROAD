@@ -1236,6 +1236,11 @@ void InitFloorplan::makeTracks()
               layer->getName());
           continue;
         }
+        if (layer->getDirection() == dbTechLayerDir::HORIZONTAL
+            && makeRowPatternedTracks(
+                layer, layer->getOffsetX(), x_pitch, y_pitch)) {
+          continue;
+        }
         makeTracks(
             layer, layer->getOffsetX(), x_pitch, layer->getOffsetY(), y_pitch);
       }
@@ -1371,6 +1376,114 @@ void InitFloorplan::makeTracks(odb::dbTechLayer* layer,
   if (!hasGridPattern(grid, false, origin_y, y_track_count, y_pitch)) {
     grid->addGridPatternY(origin_y, y_track_count, y_pitch);
   }
+}
+
+// When the row height is not a multiple of the layer pitch, uniform tracks
+// drift from row to row. Lock them to the rows instead: take the track
+// offsets inside one row from the pins of single-height CORE cells on this
+// layer (mirrored for flipped rows), and repeat them every row. Returns false
+// to keep uniform tracks.
+bool InitFloorplan::makeRowPatternedTracks(odb::dbTechLayer* layer,
+                                           const int x_offset,
+                                           const int x_pitch,
+                                           const int y_pitch)
+{
+  dbSite* ref_site = nullptr;
+  int core_ymin = std::numeric_limits<int>::max();
+  for (dbRow* row : block_->getRows()) {
+    dbSite* site = row->getSite();
+    if (site->getClass() != odb::dbSiteClass::CORE) {
+      continue;
+    }
+    core_ymin = std::min(core_ymin, row->getBBox().yMin());
+    if (ref_site == nullptr || site->getHeight() < ref_site->getHeight()) {
+      ref_site = site;
+    }
+  }
+  if (ref_site == nullptr || y_pitch <= 0) {
+    return false;
+  }
+
+  const int row_height = ref_site->getHeight();
+  // Uniform tracks already repeat every row.
+  if (row_height <= y_pitch || row_height % y_pitch == 0) {
+    return false;
+  }
+
+  // Track centers of the pins inside one row, for R0 and MX rows.
+  std::set<int> raw_offsets;
+  for (dbLib* lib : block_->getDb()->getLibs()) {
+    for (dbMaster* master : lib->getMasters()) {
+      if (!master->getType().isCore() || master->getSite() != ref_site
+          || static_cast<int>(master->getHeight()) != row_height) {
+        continue;
+      }
+      for (odb::dbMTerm* mterm : master->getMTerms()) {
+        const odb::dbSigType sig_type = mterm->getSigType();
+        if (sig_type != odb::dbSigType::SIGNAL
+            && sig_type != odb::dbSigType::POWER
+            && sig_type != odb::dbSigType::GROUND) {
+          continue;
+        }
+        for (odb::dbMPin* mpin : mterm->getMPins()) {
+          for (dbBox* box : mpin->getGeometry()) {
+            if (box->getTechLayer() != layer) {
+              continue;
+            }
+            const int y = (box->getBox().yCenter() % row_height + row_height)
+                          % row_height;
+            raw_offsets.insert(y);
+            raw_offsets.insert((row_height - y) % row_height);
+          }
+        }
+      }
+    }
+  }
+  if (raw_offsets.empty()) {
+    return false;
+  }
+
+  // Merge centers closer than half a pitch, including across the row edge.
+  std::vector<int> offsets;
+  for (const int offset : raw_offsets) {
+    if (offsets.empty() || offset - offsets.back() >= y_pitch / 2) {
+      offsets.push_back(offset);
+    }
+  }
+  if (offsets.size() > 1
+      && row_height - offsets.back() + offsets.front() < y_pitch / 2) {
+    offsets.pop_back();
+  }
+
+  // Fill gaps between signal tracks at the layer pitch, but not next to the
+  // power rail at the row edge.
+  std::vector<int> filled = offsets;
+  for (size_t i = 0; i < offsets.size(); ++i) {
+    const int cur = offsets[i];
+    const int next
+        = (i + 1 < offsets.size()) ? offsets[i + 1] : offsets[0] + row_height;
+    if (cur == 0 || next % row_height == 0) {
+      continue;
+    }
+    for (int pos = cur + y_pitch; next - pos >= (y_pitch * 3) / 4;
+         pos += y_pitch) {
+      filled.push_back(pos % row_height);
+    }
+  }
+  std::ranges::sort(filled);
+  filled.erase(std::unique(filled.begin(), filled.end()), filled.end());
+
+  const odb::Rect die_area = block_->getDieArea();
+  const int row_phase
+      = ((core_ymin - die_area.yMin()) % row_height + row_height) % row_height;
+  for (const int offset : filled) {
+    makeTracks(layer,
+               x_offset,
+               x_pitch,
+               (row_phase + offset) % row_height,
+               row_height);
+  }
+  return true;
 }
 
 void InitFloorplan::makeTracksNonUniform(odb::dbTechLayer* layer,
