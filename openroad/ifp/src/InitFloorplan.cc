@@ -1253,6 +1253,32 @@ void InitFloorplan::resetTracks() const
   }
 }
 
+// True if grid already has the X (or Y) track pattern (origin, count, step).
+static bool hasGridPattern(const odb::dbTrackGrid* grid,
+                           const bool is_x,
+                           const int origin,
+                           const int count,
+                           const int step)
+{
+  const int num_patterns
+      = is_x ? grid->getNumGridPatternsX() : grid->getNumGridPatternsY();
+  for (int i = 0; i < num_patterns; ++i) {
+    int pattern_origin = 0;
+    int pattern_count = 0;
+    int pattern_step = 0;
+    if (is_x) {
+      grid->getGridPatternX(i, pattern_origin, pattern_count, pattern_step);
+    } else {
+      grid->getGridPatternY(i, pattern_origin, pattern_count, pattern_step);
+    }
+    if (pattern_origin == origin && pattern_count == count
+        && pattern_step == step) {
+      return true;
+    }
+  }
+  return false;
+}
+
 void InitFloorplan::makeTracks(odb::dbTechLayer* layer,
                                int x_offset,
                                int x_pitch,
@@ -1324,7 +1350,9 @@ void InitFloorplan::makeTracks(odb::dbTechLayer* layer,
     x_track_count--;
   }
 
-  grid->addGridPatternX(origin_x, x_track_count, x_pitch);
+  if (!hasGridPattern(grid, true, origin_x, x_track_count, x_pitch)) {
+    grid->addGridPatternX(origin_x, x_track_count, x_pitch);
+  }
 
   int y_track_count = (die_area.dy() - y_offset) / y_pitch + 1;
   int origin_y = die_area.yMin() + y_offset;
@@ -1340,7 +1368,9 @@ void InitFloorplan::makeTracks(odb::dbTechLayer* layer,
     y_track_count--;
   }
 
-  grid->addGridPatternY(origin_y, y_track_count, y_pitch);
+  if (!hasGridPattern(grid, false, origin_y, y_track_count, y_pitch)) {
+    grid->addGridPatternY(origin_y, y_track_count, y_pitch);
+  }
 }
 
 void InitFloorplan::makeTracksNonUniform(odb::dbTechLayer* layer,
